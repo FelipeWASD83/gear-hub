@@ -103,6 +103,10 @@ internal static class SelfTest
     /// before is written again. Steps: razer-actuation, razer-rapid, razer-polling, razer-brightness, logi-dpi,
     /// logi-rate, logi-light, g733-sidetone, g733-eq, g733-light, ram, webcam.
     /// </summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [System.Runtime.InteropServices.DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint ms);
+    [System.Runtime.InteropServices.DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint ms);
+
     public static int WriteTest(string step, string? file)
     {
         var hub = DeviceHub.Instance;
@@ -179,6 +183,46 @@ internal static class SelfTest
                     Line($"tudo em 1,2 mm: {razer.WriteActuation(stuck)} -> {razer.ReadSlot(1)}");
                     razer.GuardNow("write test: repair");
                     Line($"depois da guarda: {razer.ReadSlot(1)}");
+                    break;
+                }
+                case "actuation-point" when razer != null:
+                {
+                    // where W really fires: its depth read as fast as the keyboard answers, and whether Windows sees W
+                    // down checked every 1 ms on another thread; each press/release gets the depth right around it
+                    timeBeginPeriod(1);
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var events = new System.Collections.Concurrent.ConcurrentQueue<(double T, bool Down)>();
+                    bool stop = false;
+                    var keys = new System.Threading.Thread(() =>
+                    {
+                        bool was = false;
+                        while (!stop)
+                        {
+                            bool now = (GetAsyncKeyState(0x57) & 0x8000) != 0;
+                            if (now != was) { events.Enqueue((sw.Elapsed.TotalMilliseconds, now)); was = now; }
+                            System.Threading.Thread.Sleep(1);
+                        }
+                    }) { IsBackground = true };
+                    keys.Start();
+                    var samples = new List<(double T, double Mm)>();
+                    int fails = 0;
+                    while (sw.Elapsed.TotalSeconds < 75)
+                    {
+                        double t0 = sw.Elapsed.TotalMilliseconds;
+                        if (razer.ReadDepth(18) is ushort raw) samples.Add(((t0 + sw.Elapsed.TotalMilliseconds) / 2, raw * 4.0 / 65535));
+                        else fails++;
+                    }
+                    stop = true;
+                    keys.Join();
+                    Line($"{samples.Count} leituras em 75 s ({samples.Count / 75.0:0} por s), {fails} sem resposta");
+                    foreach (var (et, down) in events)
+                    {
+                        var before = samples.LastOrDefault(x => x.T <= et);
+                        var after = samples.FirstOrDefault(x => x.T > et);
+                        Line($"{et / 1000,7:0.000}s {(down ? "APERTOU" : "SOLTOU ")}: antes {before.Mm:0.00} mm ({et - before.T:0} ms antes), depois {after.Mm:0.00} mm ({after.T - et:0} ms depois)");
+                    }
+                    Line($"mais fundo: {(samples.Count > 0 ? samples.Max(x => x.Mm) : 0):0.00} mm");
+                    timeEndPeriod(1);
                     break;
                 }
                 case "depth" when razer != null:
