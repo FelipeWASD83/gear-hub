@@ -185,6 +185,17 @@ inglês; este arquivo, o CHANGELOG e os commits em português; README em inglês
   ao slot 4 tecla a tecla. Ficando menos de 16 s num perfil, a guarda não aprende aquele perfil (aprende quando ele
   fica); o Good One ainda não estava aprendido no fim desse teste.
 
+## Onde a tecla aciona de verdade (06/11/2026)
+
+- Ele disse que "encostar já aperta", como se fosse 0,1 mm. `--write-test actuation-point` (75 s, só leitura) mede a
+  profundidade do W a ~115 leituras por segundo e o W visto pelo Windows (GetAsyncKeyState) a cada 1 ms noutra thread.
+  **No Good One (W 2,0 mm, RT 0,5):** a primeira apertada saiu entre 1,98 e 2,17 mm (4 de 5), e uma reapertada saiu
+  em **0,92 mm**, com a tecla tendo subido só até ~0,24 mm. É o rapid trigger: depois de soltar, basta descer 0,5 mm
+  de onde a tecla parou, sem voltar ao topo; com o dedo descansando na tecla dá a sensação de "encostou, apertou". As
+  solturas saíram ~0,5 mm acima do ponto mais fundo (1,56 a 1,89 mm). Não é defeito do teclado nem do Gear Hub.
+- **Medição ruim, não repetir:** um script Python com o rzget lia a profundidade a 6 por segundo e conferia a tecla no
+  mesmo laço, com buracos de até 700 ms; os pontos de apertar saíam sem sentido.
+
 ## Decisões que não se desfazem sem motivo
 
 - Nada de kernel, driver novo, modo de teste ou ring 0 (regra dele). A RAM só funciona pelo serviço da Corsair por isso.
