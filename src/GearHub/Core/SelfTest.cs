@@ -9,6 +9,7 @@ using GearHub.Devices.Controllers;
 using GearHub.Devices.Corsair;
 using GearHub.Devices.Logitech;
 using GearHub.Devices.Razer;
+using Microsoft.Win32;
 
 namespace GearHub;
 
@@ -90,12 +91,76 @@ internal static class SelfTest
         Check("atalhos: tecla sem modificador recusada", !Hotkeys.TryParse("P", out _, out _));
         Check("canal: hello e pedido", ChannelRoundTrip());
 
+        StartupChecks();
+
         // updater version compare
         Check("atualizador: versões", Updater.Compare("1.0.10", "1.0.9") > 0 && Updater.Compare("v2.0.0", "1.9.9") > 0 && Updater.Compare("1.0.0", "1.0.0") == 0);
 
         Out.AppendLine(_fail == 0 ? "tudo ok" : $"{_fail} falha(s)");
         Finish(file);
         return _fail == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Start with Windows against a throwaway registry key and a throwaway task without trigger, both deleted at the
+    /// end: the real Run value and the real task of the app are never opened.
+    /// </summary>
+    private static void StartupChecks()
+    {
+        string id = "GearHub self-test " + Guid.NewGuid().ToString("N");
+        string root = @"Software\" + id, run = root + @"\Run", approved = root + @"\Approved";
+        const string exe = @"C:\Self & Test\GearHub.exe";
+        var entry = new StartupEntry(exe, run, approved, id);
+        var other = new StartupEntry(@"C:\Other\GearHub.exe", run, approved, id);
+        dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!)!;
+        service.Connect();
+        dynamic folder = service.GetFolder("\\");
+        void Block()
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(approved);
+            k.SetValue(Startup.ValueName, new byte[] { 3, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8 });
+        }
+        string? RunValue()
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(run);
+            return k?.GetValue(Startup.ValueName) as string;
+        }
+        bool TaskOn() => (bool)folder.GetTask(id).Enabled;
+        try
+        {
+            Check("início: nada registrado = desligado", !entry.Enabled && !entry.Blocked);
+            entry.Choose(true);
+            Check("início: ligar grava o Run", entry.Enabled && RunValue() == $"\"{exe}\" --tray");
+            Block();
+            Check("início: bloqueio do Gerenciador de Tarefas aparece desligado", !entry.Enabled && entry.Blocked);
+            entry.Repeat(true);
+            Check("início: abrir o app não desfaz o bloqueio", !entry.Enabled && entry.Blocked);
+            entry.Choose(true);
+            Check("início: ligar na opção desfaz o bloqueio", entry.Enabled && !entry.Blocked);
+
+            dynamic def = service.NewTask(0);
+            def.Actions.Create(0).Path = exe;
+            folder.RegisterTaskDefinition(id, def, 2, null, null, 3);
+            entry.Choose(false);
+            Check("início: desligar tira o Run e desliga a tarefa sem apagar", !entry.Enabled && RunValue() == null && !TaskOn());
+            entry.Repeat(true);
+            Check("início: abrir o app não religa a tarefa", !TaskOn());
+            entry.Choose(true);
+            Check("início: ligar de novo religa a tarefa", entry.Enabled && TaskOn());
+            Block();
+            Check("início: com a tarefa ligada, o bloqueio do Run não impede de abrir", entry.Enabled);
+            entry.Repeat(false);
+            Check("início: opção desligada numa versão antiga acerta a tarefa ao abrir", !entry.Enabled && !TaskOn());
+            folder.GetTask(id).Enabled = true;
+            other.Choose(false);
+            Check("início: tarefa de outra cópia não é tocada", TaskOn() && !other.Enabled);
+        }
+        catch (Exception e) { Check("início: " + e.Message, false); }
+        finally
+        {
+            try { folder.DeleteTask(id, 0); } catch (Exception) { }
+            Registry.CurrentUser.DeleteSubKeyTree(root, false);
+        }
     }
 
     /// <summary>

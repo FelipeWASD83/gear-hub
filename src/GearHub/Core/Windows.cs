@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Microsoft.Win32;
@@ -69,34 +70,130 @@ internal static class SingleInstance
     }
 }
 
-/// <summary>The HKCU Run entry. Only the installed copy writes it: a build in the project folder changes with every build.</summary>
+/// <summary>
+/// Starting with Windows. Two things can open the app at logon: its value in the Run key and, when the Desktop Glow setup
+/// installed it, a scheduled task that runs ahead of the startup queue. The switch has to rule both. Only the installed
+/// copy writes them: a build in the project folder changes with every build.
+/// </summary>
 internal static class Startup
 {
-    private const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public const string ValueName = "GearHub";
 
-    public static string Command => $"\"{Paths.Exe}\" --tray";
+    private static readonly StartupEntry Entry = new(
+        Path.Combine(Paths.InstallDir, "GearHub.exe"),
+        @"Software\Microsoft\Windows\CurrentVersion\Run",
+        @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+        "Desktop Glow - Gear Hub");
 
+    /// <summary>What Windows will really do at the next logon, not what settings.json says.</summary>
+    public static bool Enabled => Entry.Enabled;
+
+    /// <summary>The Task Manager is holding the entry back and nothing else opens the app.</summary>
+    public static bool Blocked => Entry.Blocked && !Entry.Enabled;
+
+    /// <summary>When the app opens: repeats the saved choice, without undoing what the person blocked in Windows.</summary>
     public static void Sync()
     {
-        if (!Paths.IsInstalledCopy) return;
+        if (Paths.IsInstalledCopy) Entry.Repeat(AppSettings.Current.StartWithWindows);
+    }
+
+    /// <summary>The person flipped the switch. Returns the state Windows ended up in.</summary>
+    public static bool Choose(bool on)
+    {
+        if (!Paths.IsInstalledCopy) return Enabled;
+        AppSettings.Current.StartWithWindows = on;
+        AppSettings.Save();
+        Entry.Choose(on);
+        return Enabled;
+    }
+}
+
+/// <summary>The Run value, the Task Manager's block and the scheduled task of one program (names given, so the self-test uses throwaway ones).</summary>
+internal sealed class StartupEntry(string exe, string runKey, string approvedKey, string taskName)
+{
+    private string Command => $"\"{exe}\" --tray";
+
+    public bool Enabled => (RunValue && !Blocked) || TaskEnabled;
+
+    private bool RunValue => Read(() =>
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(runKey);
+        return k?.GetValue(Startup.ValueName) is string s && s.Contains(exe, StringComparison.OrdinalIgnoreCase);
+    });
+
+    /// <summary>The person turned the entry off in the Task Manager or in Windows Settings (odd first byte).</summary>
+    public bool Blocked => Read(() =>
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(approvedKey);
+        return k?.GetValue(Startup.ValueName) is byte[] { Length: > 0 } state && (state[0] & 1) == 1;
+    });
+
+    private bool TaskEnabled => Read(() => WithTask(task => (bool)task.Enabled));
+
+    public void Choose(bool on)
+    {
+        Try(() =>
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(approvedKey, true);
+            k?.DeleteValue(Startup.ValueName, false);
+        });
+        Try(() => WriteRun(on));
+        Try(() => SetTask(on));
+    }
+
+    /// <summary>"On" never lifts the Task Manager's block nor turns the task on: only the person's own choice does.</summary>
+    public void Repeat(bool on)
+    {
+        Try(() => WriteRun(on));
+        if (!on) Try(() => SetTask(false));
+    }
+
+    private void WriteRun(bool on)
+    {
+        using var k = Registry.CurrentUser.CreateSubKey(runKey);
+        if (on) k.SetValue(Startup.ValueName, Command);
+        else if (k.GetValue(Startup.ValueName) is string s && s.Contains("GearHub.exe", StringComparison.OrdinalIgnoreCase)) k.DeleteValue(Startup.ValueName, false);
+    }
+
+    // turned off, not deleted: turning the switch on again brings the early start back
+    private void SetTask(bool on) => WithTask(task =>
+    {
+        if ((bool)task.Enabled != on) task.Enabled = on;
+        return true;
+    });
+
+    /// <summary>Runs the action on the task, if it exists and opens this copy of the app; false when there is none.</summary>
+    private bool WithTask(Func<dynamic, bool> action)
+    {
+        var type = Type.GetTypeFromProgID("Schedule.Service");
+        if (type == null) return false;
+        dynamic service = Activator.CreateInstance(type)!;
         try
         {
-            using var k = Registry.CurrentUser.CreateSubKey(Key);
-            if (AppSettings.Current.StartWithWindows) k.SetValue(ValueName, Command);
-            else if (k.GetValue(ValueName) is string s && s.Contains("GearHub.exe", StringComparison.OrdinalIgnoreCase)) k.DeleteValue(ValueName, false);
+            dynamic task;
+            try
+            {
+                service.Connect();
+                task = service.GetFolder("\\").GetTask(taskName);
+            }
+            catch (Exception e) when (e is IOException or COMException or UnauthorizedAccessException) { return false; }
+            string xml = System.Net.WebUtility.HtmlDecode((string)task.Xml);
+            return xml.Contains(exe, StringComparison.OrdinalIgnoreCase) && action(task);
         }
+        finally { Marshal.FinalReleaseComObject(service); }
+    }
+
+    // each step on its own: a task that refuses the change must not keep the Run value from changing
+    private static void Try(Action step)
+    {
+        try { step(); }
         catch (Exception e) { Log.Error("startup", e); }
     }
 
-    public static bool Registered()
+    private static bool Read(Func<bool> state)
     {
-        try
-        {
-            using var k = Registry.CurrentUser.OpenSubKey(Key);
-            return k?.GetValue(ValueName) is string;
-        }
-        catch (Exception) { return false; }
+        try { return state(); }
+        catch (Exception e) { Log.Error("startup", e); return false; }
     }
 }
 

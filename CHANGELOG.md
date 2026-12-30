@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.1 (30/12/2026)
+
+**Corrigido**
+
+- Desligar "Abrir com o Windows" não adiantava para quem instalou pelo Desktop Glow: o instalador também cria uma tarefa agendada que abre o Gear Hub mais cedo, e ela continuava ligada. Agora a opção manda nas duas coisas. Quem já tinha desligado não precisa refazer nada: o Gear Hub acerta a tarefa na próxima vez que abrir.
+- A opção agora mostra o que o Windows vai fazer de verdade. Se o Gear Hub foi desativado no Gerenciador de Tarefas, ela aparece desligada, com um aviso, e ligar por ela libera de novo.
+- Fora da cópia instalada a opção fica travada, porque ali ela nunca teve efeito.
+
 ## 1.4.0 (06/11/2026)
 
 **Novo**

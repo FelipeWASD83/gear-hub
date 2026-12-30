@@ -107,15 +107,27 @@ internal static class SettingsPage
     {
         p.Header(Lang.T("Ajustes", "Settings"), Lang.T($"Central de Periféricos {App.Version}.", $"Gear Hub {App.Version}."));
         var sec = p.Section(Lang.T("Geral", "General"));
+        CheckBox startup = null!;
+        TextBlock blocked = null!;
+        void ShowBlocked() => blocked.Visibility = Startup.Blocked ? Visibility.Visible : Visibility.Collapsed;
+        startup = p.Toggle(Startup.Enabled, v =>
+        {
+            bool now = Startup.Choose(v);
+            ShowBlocked();
+            if (now != v)
+            {
+                Page.SetQuiet(startup, now);
+                p.Say(Lang.T("O Windows não deixou mudar", "Windows did not allow the change"), false);
+                return;
+            }
+            p.Say(v ? Lang.T("Abre com o Windows", "Starts with Windows") : Lang.T("Não abre mais com o Windows", "No longer starts with Windows"));
+        });
+        startup.IsEnabled = Paths.IsInstalledCopy;
         p.Row(sec, Lang.T("Abrir com o Windows", "Start with Windows"),
             Paths.IsInstalledCopy ? Lang.T("Abre escondido na bandeja.", "Opens hidden in the tray.") : Lang.T("Vale para a cópia instalada (pelo Desktop Glow ou pelo instalar.ps1).", "Applies to the installed copy (Desktop Glow or instalar.ps1)."),
-            p.Toggle(AppSettings.Current.StartWithWindows, v =>
-            {
-                AppSettings.Current.StartWithWindows = v;
-                AppSettings.Save();
-                Startup.Sync();
-                p.Say(v ? Lang.T("Abre com o Windows", "Starts with Windows") : Lang.T("Não abre mais com o Windows", "No longer starts with Windows"));
-            }));
+            startup);
+        blocked = p.Note(sec, Lang.T("Está desativado no Gerenciador de Tarefas do Windows. Ligar aqui libera de novo.", "It is disabled in the Windows Task Manager. Turning it on here allows it again."));
+        ShowBlocked();
         string[] langs = { "auto", "pt", "en" };
         p.Row(sec, Lang.T("Idioma", "Language"), Lang.T("Muda ao reabrir a janela.", "Changes when the window reopens."),
             p.Segments(new[] { Lang.T("Do Windows", "Windows"), "Português", "English" }, Array.IndexOf(langs, AppSettings.Current.Language), i =>
